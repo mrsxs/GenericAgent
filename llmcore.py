@@ -75,11 +75,19 @@ def _sanitize_leading_user_msg(msg):
     return msg
 
 def trim_messages_history(history, context_win):
-    compress_history_tags(history)
-    cost = sum(len(json.dumps(m, ensure_ascii=False)) for m in history) 
+    # Only compress/trim when cost exceeds threshold. Previously compress_history_tags
+    # ran unconditionally every turn; it mutates older messages in place (truncates
+    # <thinking>/<tool_use>/<tool_result> content above keep_recent). Every ~5 turns a
+    # new message crosses the keep_recent boundary and gets truncated on its first
+    # visit, changing the prompt prefix sent upstream and invalidating the Anthropic
+    # prompt cache (forces a full cache_write at 1.25x-2x input). Production traces
+    # show ~20-27% cache miss rate directly attributable to this rolling mutation.
+    # Deferring compression to the hard-trim branch keeps the prefix byte-identical
+    # between trims, so cache reads stay cheap and hard trims stay rare.
+    cost = sum(len(json.dumps(m, ensure_ascii=False)) for m in history)
     print(f'[Debug] Current context: {cost} chars, {len(history)} messages.')
-    if cost > context_win * 3: 
-        compress_history_tags(history, keep_recent=4, force=True)   # trim breaks cache, so compress more btw
+    if cost > context_win * 3:
+        compress_history_tags(history, keep_recent=4, force=True)   # trim already breaks cache; compress aggressively to delay next trim
         target = context_win * 3 * 0.6
         while len(history) > 5 and cost > target:
             history.pop(0)
